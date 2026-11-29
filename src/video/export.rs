@@ -300,6 +300,38 @@ pub fn build_ffmpeg_command_string(
     parts.join(" ")
 }
 
+/// Returns true if two paths point to the same existing file on disk.
+fn paths_refer_to_same_file(a: &str, b: &str) -> bool {
+    let pa = Path::new(a);
+    let pb = Path::new(b);
+    if pa == pb {
+        return true;
+    }
+    match (std::fs::canonicalize(pa), std::fs::canonicalize(pb)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Builds a temporary output path in the same directory as `output_path` while
+/// preserving its file extension so FFmpeg selects the correct muxer.
+fn make_temp_output_path(output_path: &str) -> String {
+    let p = Path::new(output_path);
+    let parent = p.parent().filter(|d| !d.as_os_str().is_empty());
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+    let pid = std::process::id();
+    let filename = if ext.is_empty() {
+        format!(".{}.chimeditor_tmp_{}", stem, pid)
+    } else {
+        format!(".{}.chimeditor_tmp_{}.{}", stem, pid, ext)
+    };
+    match parent {
+        Some(dir) => dir.join(filename).to_string_lossy().to_string(),
+        None => filename,
+    }
+}
+
 /// Exports the non-skipped sections to `output_path` using FFmpeg.
 pub fn export_non_skipped(
     input_path: &str,
@@ -317,13 +349,20 @@ pub fn export_non_skipped(
         return Err("Input file has no detectable video or audio streams".into());
     }
 
+    let in_place = paths_refer_to_same_file(input_path, output_path);
+    let ffmpeg_output = if in_place {
+        make_temp_output_path(output_path)
+    } else {
+        output_path.to_string()
+    };
+
     let (filter_complex, map_args) = build_select_filter(&segments, has_video, has_audio);
-    let encoding_args = get_encoding_args(output_path, has_video, has_audio);
+    let encoding_args = get_encoding_args(&ffmpeg_output, has_video, has_audio);
 
     // Build and log the final FFmpeg command
     let cmd_str = build_ffmpeg_command_string(
         input_path,
-        output_path,
+        &ffmpeg_output,
         &filter_complex,
         &map_args,
         &encoding_args,
@@ -345,10 +384,13 @@ pub fn export_non_skipped(
         cmd.arg(arg);
     }
 
-    cmd.arg(output_path);
+    cmd.arg(&ffmpeg_output);
 
     let output = cmd.output()?;
     if !output.status.success() {
+        if in_place {
+            let _ = std::fs::remove_file(&ffmpeg_output);
+        }
         let stderr_msg = String::from_utf8_lossy(&output.stderr);
         let stdout_msg = String::from_utf8_lossy(&output.stdout);
         let detail = if !stderr_msg.trim().is_empty() {
@@ -360,6 +402,13 @@ pub fn export_non_skipped(
         };
         logger::log(&format!("FFmpeg export error:\n{}", detail));
         return Err(format!("FFmpeg export failed: {}", detail).into());
+    }
+
+    if in_place {
+        if let Err(err) = std::fs::rename(&ffmpeg_output, output_path) {
+            let _ = std::fs::remove_file(&ffmpeg_output);
+            return Err(format!("Failed to finalize exported file '{}': {}", output_path, err).into());
+        }
     }
 
     logger::log(&format!("FFmpeg export succeeded: {}", output_path));
@@ -445,6 +494,20 @@ mod tests {
             cmd,
             "ffmpeg -y -nostdin -v warning -i \"media.mp4\" -filter_complex \"[0:v]trim=0:5[v0];[v0]concat[outv]\" -map \"[outv]\" -c:v libx264 -preset veryfast \"media-edited.mp4\""
         );
+    }
+
+    #[test]
+    fn test_make_temp_output_path_and_same_file() {
+        assert!(paths_refer_to_same_file("clip.aac", "clip.aac"));
+        assert!(!paths_refer_to_same_file("clip.aac", "other.aac"));
+
+        let tmp = make_temp_output_path("bbc-news.aac");
+        assert!(tmp.starts_with(".bbc-news.chimeditor_tmp_"));
+        assert!(tmp.ends_with(".aac"));
+
+        let nested = make_temp_output_path("/home/user/audio/bbc-news.aac");
+        assert!(nested.starts_with("/home/user/audio/.bbc-news.chimeditor_tmp_"));
+        assert!(nested.ends_with(".aac"));
     }
 
     #[test]
