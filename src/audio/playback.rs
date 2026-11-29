@@ -82,7 +82,7 @@ impl AudioEngine {
 
         let cache_path = format!(
             "{}/chimeditor_{}_{}.pcm",
-            std::env::temp_dir().display(),
+            crate::config::get_work_temp_dir().display(),
             std::process::id(),
             sample_rate
         );

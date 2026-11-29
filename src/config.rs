@@ -466,6 +466,38 @@ pub fn get_log_file_path(configured_log: &str) -> PathBuf {
     user_dir.join(configured_log)
 }
 
+/// Returns a directory for large temporary working files (extracted media, PCM cache).
+/// Respects `TMPDIR` if explicitly set; otherwise prefers `$XDG_CACHE_HOME/shimeditor`
+/// or `~/.cache/shimeditor` (avoiding small `/tmp` tmpfs mounts), falling back to
+/// `std::env::temp_dir()`.
+pub fn get_work_temp_dir() -> PathBuf {
+    if let Ok(tmpdir) = std::env::var("TMPDIR") {
+        if !tmpdir.is_empty() {
+            let p = PathBuf::from(tmpdir);
+            if fs::create_dir_all(&p).is_ok() {
+                return p;
+            }
+        }
+    }
+    if let Ok(xdg_cache) = std::env::var("XDG_CACHE_HOME") {
+        if !xdg_cache.is_empty() {
+            let p = PathBuf::from(xdg_cache).join("shimeditor");
+            if fs::create_dir_all(&p).is_ok() {
+                return p;
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            let p = PathBuf::from(home).join(".cache").join("shimeditor");
+            if fs::create_dir_all(&p).is_ok() {
+                return p;
+            }
+        }
+    }
+    std::env::temp_dir()
+}
+
 impl Config {
     pub fn load_from_file(path: &str) -> Self {
         if !Path::new(path).exists() {

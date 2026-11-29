@@ -36,10 +36,10 @@ impl DiskCache {
         );
 
         let byte_position =
-            start * self.channels as u64 * 4;
+            start * self.channels as u64 * 2;
 
         let byte_count =
-            frames as usize * self.channels * 4;
+            frames as usize * self.channels * 2;
 
         let mut file = File::open(&self.path)?;
 
@@ -60,14 +60,12 @@ impl DiskCache {
             filled += count;
         }
 
-        filled -= filled % 4;
+        filled -= filled % 2;
 
         let samples = bytes[..filled]
-            .chunks_exact(4)
+            .chunks_exact(2)
             .map(|b| {
-                f32::from_le_bytes([
-                    b[0], b[1], b[2], b[3]
-                ])
+                i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0
             })
             .collect();
 

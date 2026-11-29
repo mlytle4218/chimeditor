@@ -30,8 +30,8 @@ pub fn decode_to_disk(
             "-vn",
             "-ac", &channel_count,
             "-ar", &rate,
-            "-c:a", "pcm_f32le",
-            "-f", "f32le",
+            "-c:a", "pcm_s16le",
+            "-f", "s16le",
             "pipe:1",
         ])
         .stdout(Stdio::piped())
@@ -43,17 +43,28 @@ pub fn decode_to_disk(
 
     let mut buffer = vec![0u8; 1024 * 1024];
 
-    loop {
-        let count = stdout.read(&mut buffer)?;
+    let write_result: Result<(), std::io::Error> = (|| {
+        loop {
+            let count = stdout.read(&mut buffer)?;
 
-        if count == 0 {
-            break;
+            if count == 0 {
+                break;
+            }
+
+            cache.write_all(&buffer[..count])?;
         }
 
-        cache.write_all(&buffer[..count])?;
-    }
+        cache.flush()?;
+        Ok(())
+    })();
 
-    cache.flush()?;
+    if let Err(err) = write_result {
+        drop(cache);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(cache_path);
+        return Err(Box::new(err));
+    }
 
     let status = child.wait()?;
 
@@ -66,14 +77,18 @@ pub fn decode_to_disk(
     }
 
     if !status.success() {
+        drop(cache);
+        let _ = std::fs::remove_file(cache_path);
         return Err("FFmpeg decoding failed".into());
     }
 
     let file_size = cache.metadata()?.len();
 
-    let bytes_per_frame = (channels * 4) as u64;
+    let bytes_per_frame = (channels * 2) as u64;
 
     if file_size == 0 || file_size % bytes_per_frame != 0 {
+        drop(cache);
+        let _ = std::fs::remove_file(cache_path);
         return Err("Invalid PCM cache".into());
     }
 

@@ -118,8 +118,8 @@ impl Project {
             Err(_) => Vec::new(),
         };
 
-        // Extract the media file to a temporary directory for playback & export
-        let temp_dir = std::env::temp_dir().join(format!(
+        // Extract the media file to a temporary working directory for playback & export
+        let temp_dir = crate::config::get_work_temp_dir().join(format!(
             "chimeditor_project_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -129,7 +129,10 @@ impl Project {
         ));
         fs::create_dir_all(&temp_dir)?;
 
-        run_zip_extract_entry(cme_path, &media_filename, &temp_dir)?;
+        if let Err(err) = run_zip_extract_entry(cme_path, &media_filename, &temp_dir) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(err);
+        }
         let media_path = temp_dir.join(&media_filename);
 
         logger::log(&format!(
@@ -501,15 +504,21 @@ import zipfile, sys, os, shutil, tempfile
 cme_path = sys.argv[1]
 src = sys.argv[2]
 arcname = sys.argv[3]
-temp_fd, temp_path = tempfile.mkstemp(suffix='.zip')
+cme_dir = os.path.dirname(os.path.abspath(cme_path)) or '.'
+temp_fd, temp_path = tempfile.mkstemp(suffix='.zip', dir=cme_dir)
 os.close(temp_fd)
-with zipfile.ZipFile(cme_path, 'r') as zin:
-    with zipfile.ZipFile(temp_path, 'w', compression=zipfile.ZIP_STORED) as zout:
-        for item in zin.infolist():
-            if item.filename != arcname:
-                zout.writestr(item, zin.read(item.filename))
-        zout.write(src, arcname)
-shutil.move(temp_path, cme_path)
+try:
+    with zipfile.ZipFile(cme_path, 'r') as zin:
+        with zipfile.ZipFile(temp_path, 'w', compression=zipfile.ZIP_STORED) as zout:
+            for item in zin.infolist():
+                if item.filename != arcname:
+                    zout.writestr(item, zin.read(item.filename))
+            zout.write(src, arcname)
+    os.replace(temp_path, cme_path)
+except Exception:
+    if os.path.exists(temp_path):
+        os.remove(temp_path)
+    raise
 "#)
         .arg(archive)
         .arg(file_path)
