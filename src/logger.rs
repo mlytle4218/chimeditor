@@ -1,3 +1,4 @@
+use chrono::Local;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::sync::Mutex;
@@ -15,8 +16,7 @@ pub fn init(path: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     let file = OpenOptions::new()
         .create(true)
-        .write(true)
-        .truncate(true)
+        .append(true)
         .open(path)?;
 
     let _ = LOG_PATH.set(path.to_string());
@@ -30,11 +30,19 @@ pub fn log_path() -> &'static str {
     LOG_PATH.get().map(|s| s.as_str()).unwrap_or("chimeditor.log")
 }
 
+fn timestamp() -> String {
+    Local::now().format("%Y-%m-%d %H:%M:%S%.3f %Z").to_string()
+}
+
+fn write_entry(file: &mut File, message: &str) {
+    let _ = writeln!(file, "[{}] {}", timestamp(), message);
+    let _ = file.flush();
+}
+
 pub fn log(message: &str) {
     if let Some(mutex) = LOG_FILE.get() {
         if let Ok(mut file) = mutex.lock() {
-            let _ = writeln!(file, "{}", message);
-            let _ = file.flush();
+            write_entry(&mut file, message);
             return;
         }
     }
@@ -45,8 +53,7 @@ pub fn log(message: &str) {
         .append(true)
         .open("chimeditor.log")
     {
-        let _ = writeln!(file, "{}", message);
-        let _ = file.flush();
+        write_entry(&mut file, message);
     }
 }
 
@@ -61,6 +68,8 @@ mod tests {
         log("Test message");
         let content = std::fs::read_to_string(test_log).unwrap();
         assert!(content.contains("Test message"));
+        assert!(content.contains("] Test message"));
+        assert!(content.contains("[20"));
         let _ = std::fs::remove_file(test_log);
     }
 }
